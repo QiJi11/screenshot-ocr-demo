@@ -3,6 +3,7 @@ from enum import Enum
 from pathlib import Path
 import json
 import os
+import tempfile
 
 
 class ModelVersion(str, Enum):
@@ -51,7 +52,8 @@ class OCRConfig:
             print(f"[OCR Config] Error loading config: {e}, using defaults")
 
     def save(self):
-        """保存配置到文件"""
+        """Atomically replace the configuration after a complete write."""
+        temp_path = None
         try:
             config = {
                 "model_version": self.model_version,
@@ -62,11 +64,27 @@ class OCRConfig:
                 "llm_model": self.llm_model,
             }
             self.config_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.config_path, "w", encoding="utf-8") as f:
+            # Stage in the same directory so a failed write leaves the old
+            # settings intact and replacement does not cross filesystems.
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=self.config_path.parent,
+                prefix=f".{self.config_path.name}.", suffix=".tmp", delete=False,
+            ) as f:
+                temp_path = Path(f.name)
                 json.dump(config, f, indent=2, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temp_path, self.config_path)
+            temp_path = None
             print(f"[OCR Config] Saved to {self.config_path}")
         except Exception as e:
             print(f"[OCR Config] Error saving config: {e}")
+        finally:
+            if temp_path is not None:
+                try:
+                    temp_path.unlink(missing_ok=True)
+                except OSError as e:
+                    print(f"[OCR Config] Error cleaning temporary config: {e}")
 
     def get_model_paths(self) -> tuple:
         """获取当前选择的模型文件路径"""
